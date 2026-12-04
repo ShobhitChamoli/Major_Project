@@ -1,0 +1,35 @@
+# Dependencies & Virtual Environments
+node_modules/
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+get-pip.py
+
+# Build Outputs
+dist/
+build/
+.next/
+coverage/
+
+# Databases & Runtime Sandboxes
+*.db
+*.sqlite
+*.sqlite3
+workspace_sandbox/
+
+# Environment Variables & Secrets
+.env
+.env.local
+.env.*.local
+backend/.env
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
