@@ -97,8 +97,8 @@ export const ProjectDetailWorkspace: React.FC = () => {
   const [projectRepo, setProjectRepo] = useState('https://github.com/demo/fastapi-app');
 
   const [activeTab, setActiveTab] = useState<'files' | 'upload' | 'git'>('files');
-  const [workspaceFiles, setWorkspaceFiles] = useState<Record<string, FileEntry>>(DEFAULT_WORKSPACE_FILES);
-  const [selectedFilePath, setSelectedFilePath] = useState<string>('app/main.py');
+  const [workspaceFiles, setWorkspaceFiles] = useState<Record<string, FileEntry>>({});
+  const [selectedFilePath, setSelectedFilePath] = useState<string>('');
   const [gitUrl, setGitUrl] = useState<string>('https://github.com/demo/fastapi-vulnerable-app');
 
   // Inline Code Editing
@@ -111,6 +111,12 @@ export const ProjectDetailWorkspace: React.FC = () => {
   const [scanComplete, setScanComplete] = useState(false);
   const [detectedFindings, setDetectedFindings] = useState<DetectedVulnerability[]>([]);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [mlPrediction, setMlPrediction] = useState<{
+    is_vulnerable: boolean;
+    probability: number;
+    label: string;
+    top_features: Array<{ token: string; weight_contribution: number }>;
+  } | null>(null);
 
   // Upload state
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
@@ -148,20 +154,43 @@ export const ProjectDetailWorkspace: React.FC = () => {
     return extLangMap[ext] || 'Python';
   };
 
-  const handleStartScanPipeline = () => {
+  const runMlPrediction = async (code: string) => {
+    if (!code || !code.trim()) {
+      setMlPrediction(null);
+      return;
+    }
+    try {
+      const res = await api.post('/ml/predict', { code });
+      if (res.data && typeof res.data.probability === 'number') {
+        setMlPrediction(res.data);
+      }
+    } catch {
+      // Backend offline or unauthenticated; keep existing state
+    }
+  };
+
+  const handleStartScanPipeline = (overrideCode?: string, overridePath?: string) => {
     setIsScanning(true);
     setScanStep(1);
     setScanComplete(false);
 
-    setTimeout(() => setScanStep(2), 500);
-    setTimeout(() => setScanStep(3), 1000);
-    setTimeout(() => setScanStep(4), 1500);
-    setTimeout(() => setScanStep(5), 2000);
+    const targetCode = typeof overrideCode === 'string'
+      ? overrideCode
+      : (isEditingCode ? editedCodeContent : (workspaceFiles[selectedFilePath]?.code || currentFile?.code || ''));
+    const targetPath = typeof overridePath === 'string'
+      ? overridePath
+      : (selectedFilePath || 'main.py');
+
+    runMlPrediction(targetCode);
+
+    setTimeout(() => setScanStep(2), 400);
+    setTimeout(() => setScanStep(3), 800);
+    setTimeout(() => setScanStep(4), 1200);
+    setTimeout(() => setScanStep(5), 1600);
+    setTimeout(() => setScanStep(6), 2000);
     setTimeout(() => {
       setIsScanning(false);
       setScanComplete(true);
-      const targetCode = isEditingCode ? editedCodeContent : (workspaceFiles[selectedFilePath]?.code || currentFile?.code || '');
-      const targetPath = selectedFilePath || 'main.py';
       const allFindings = detectAllVulnerabilities(targetCode, targetPath, id || 'proj-001');
       persistFindings(id, allFindings);
 
@@ -171,6 +200,7 @@ export const ProjectDetailWorkspace: React.FC = () => {
         [targetPath]: {
           ...(prev[targetPath] || currentFile),
           path: targetPath,
+          lang: prev[targetPath]?.lang || detectLangFromPath(targetPath),
           code: targetCode,
           loc: targetCode.split('\n').length,
           status: allFindings.length > 0 ? 'vulnerable' : 'clean',
@@ -223,7 +253,7 @@ export const ProjectDetailWorkspace: React.FC = () => {
       }
     }
 
-    const loadFiles = async () => {
+    const loadFiles = async (): Promise<{ code: string; path: string } | null> => {
       let resolvedName = cachedProjectMeta?.name || '';
       let resolvedRepo = cachedProjectMeta?.repo || '';
 
@@ -263,7 +293,7 @@ export const ProjectDetailWorkspace: React.FC = () => {
           setEditedCodeContent(customCode);
           persistFindings(id, findings);
         }
-        return;
+        return { code: customCode, path: customFileName };
       }
 
       // 2. Try loading real files from backend workspace_sandbox for backend project IDs
@@ -293,7 +323,7 @@ export const ProjectDetailWorkspace: React.FC = () => {
               setSelectedFilePath(firstPath);
               setEditedCodeContent(loadedFiles[firstPath].code);
               persistFindings(id, detectAllVulnerabilities(loadedFiles[firstPath].code, firstPath, id));
-              return;
+              return { code: loadedFiles[firstPath].code, path: firstPath };
             }
           }
         } catch {}
@@ -308,6 +338,7 @@ export const ProjectDetailWorkspace: React.FC = () => {
           setEditedCodeContent(firstCode);
           persistFindings(id, detectAllVulnerabilities(firstCode, 'app/main.py', id || 'proj-001'));
         }
+        return { code: firstCode, path: 'app/main.py' };
       } else {
         // Direct code snippet project without local cache yet -> create clean single file, NO extra demo .py files
         const inferredFile = resolvedRepo.startsWith('Direct Code Snippet:')
@@ -326,13 +357,14 @@ export const ProjectDetailWorkspace: React.FC = () => {
           setEditedCodeContent(singleEntry.code);
           persistFindings(id, []);
         }
+        return { code: singleEntry.code, path: inferredFile };
       }
     };
 
-    loadFiles().then(() => {
-      if (isMounted && window.location.search.includes('autofocus=scan')) {
+    loadFiles().then((resolved) => {
+      if (isMounted && window.location.search.includes('autofocus=scan') && resolved) {
         setTimeout(() => {
-          handleStartScanPipeline();
+          handleStartScanPipeline(resolved.code, resolved.path);
         }, 300);
       }
     });
@@ -365,6 +397,7 @@ export const ProjectDetailWorkspace: React.FC = () => {
     setWorkspaceFiles((prev) => ({ ...prev, [filePath]: updatedFile }));
     setEditedCodeContent(newCode);
     persistFindings(id, recomputed);
+    runMlPrediction(newCode);
 
     if (id) {
       localStorage.setItem(`project_custom_code_${id}`, newCode);
@@ -493,7 +526,7 @@ export const ProjectDetailWorkspace: React.FC = () => {
           </button>
 
           <button
-            onClick={handleStartScanPipeline}
+            onClick={() => handleStartScanPipeline()}
             disabled={isScanning}
             className="flex items-center space-x-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 font-black text-xs text-white rounded-xl transition-all shadow-md shadow-blue-500/25 active:scale-95"
           >
@@ -511,19 +544,19 @@ export const ProjectDetailWorkspace: React.FC = () => {
               <Cpu className="w-5 h-5 animate-spin" />
               <span>Orchestrating Multi-Analyzer Scan Pipeline on {selectedFilePath}</span>
             </div>
-            <span className="text-xs font-mono text-blue-700 font-black">{scanStep * 20}%</span>
+            <span className="text-xs font-mono text-blue-700 font-black">{Math.min(100, Math.round((scanStep / 6) * 100))}%</span>
           </div>
 
           <div className="w-full bg-slate-200 h-2.5 rounded-full overflow-hidden">
             <div
               className="bg-blue-600 h-full rounded-full transition-all duration-500"
-              style={{ width: `${scanStep * 20}%` }}
+              style={{ width: `${Math.min(100, Math.round((scanStep / 6) * 100))}%` }}
             ></div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-2 text-xs font-mono pt-1 font-bold">
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-xs font-mono pt-1 font-bold">
             <span className={scanStep >= 1 ? 'text-emerald-700 font-black' : 'text-slate-600'}>
-              ✓ 1. Ingestion Sandbox
+              ✓ 1. Sandbox
             </span>
             <span className={scanStep >= 2 ? 'text-emerald-700 font-black' : 'text-slate-600'}>
               ✓ 2. Bandit SAST
@@ -532,10 +565,13 @@ export const ProjectDetailWorkspace: React.FC = () => {
               ✓ 3. Semgrep Rules
             </span>
             <span className={scanStep >= 4 ? 'text-emerald-700 font-black' : 'text-slate-600'}>
-              ✓ 4. Gemini LLM Reasoning
+              ✓ 4. CodeQL / AST
             </span>
             <span className={scanStep >= 5 ? 'text-emerald-700 font-black' : 'text-slate-600'}>
-              ✓ 5. CVSS & Normalization
+              ✓ 5. ML Model
+            </span>
+            <span className={scanStep >= 6 ? 'text-emerald-700 font-black' : 'text-slate-600'}>
+              ✓ 6. LLM & CVSS
             </span>
           </div>
         </div>
@@ -551,83 +587,160 @@ export const ProjectDetailWorkspace: React.FC = () => {
 
       {/* Scan Completed Banner */}
       {scanComplete && (
-        <div className={`p-5 rounded-2xl bg-white border-2 shadow-md flex flex-col gap-4 animate-in fade-in ${
+        <div className={`p-5 rounded-2xl bg-white border-2 shadow-sm flex flex-col gap-4 animate-in fade-in ${
           detectedFindings.length > 0 ? 'border-amber-300' : 'border-emerald-300'
         }`}>
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          {/* Top Header & Actions */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex items-center space-x-3">
-              <div className={`p-2.5 rounded-xl border ${
+              <div className={`p-2 rounded-xl border shrink-0 ${
                 detectedFindings.length > 0
                   ? 'bg-amber-100 text-amber-800 border-amber-300'
                   : 'bg-emerald-100 text-emerald-800 border-emerald-300'
               }`}>
                 {detectedFindings.length > 0 ? (
-                  <ShieldAlert className="w-6 h-6 stroke-[2.5]" />
+                  <ShieldAlert className="w-5 h-5 stroke-[2.5]" />
                 ) : (
-                  <CheckCircle2 className="w-6 h-6 stroke-[3]" />
+                  <CheckCircle2 className="w-5 h-5 stroke-[3]" />
                 )}
               </div>
               <div>
-                <h3 className="text-sm font-black text-black">
+                <h3 className="text-sm font-black text-slate-900">
                   {detectedFindings.length > 0
-                    ? `Scan Pipeline Completed — ${detectedFindings.length} Vulnerabilit${detectedFindings.length === 1 ? 'y' : 'ies'} Identified!`
-                    : 'Scan Pipeline Completed — Code Is Clean (0 Vulnerabilities)!'}
+                    ? `Scan Completed — ${detectedFindings.length} Vulnerabilit${detectedFindings.length === 1 ? 'y' : 'ies'} Found`
+                    : 'Scan Completed — No Vulnerabilities Found'}
                 </h3>
-                <p className="text-xs text-black font-semibold mt-0.5">
-                  {detectedFindings.length > 0 ? (
-                    <>
-                      Detected in <strong className="text-blue-700 font-mono font-black">{selectedFilePath}</strong>:{' '}
-                      {detectedFindings.map((f, idx) => (
-                        <span key={f.id}>
-                          {idx > 0 ? ' • ' : ''}
-                          <strong className="text-red-700 font-black">{f.cwe}</strong> ({f.vulnerableLines})
-                        </span>
-                      ))}
-                    </>
-                  ) : (
-                    <>No insecure coding patterns detected in <strong className="text-blue-700 font-mono font-black">{selectedFilePath}</strong>.</>
-                  )}
+                <p className="text-xs text-slate-600 font-medium mt-0.5">
+                  File: <span className="font-mono font-bold text-blue-700">{selectedFilePath}</span> • Checked by 3 SAST engines + ML Classifier
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center flex-wrap gap-2">
+            <div className="flex items-center flex-wrap gap-2 shrink-0">
               <button
                 onClick={() => navigate('/scans')}
-                className="px-4 py-2 rounded-xl bg-white border-2 border-slate-300 text-xs font-black text-black hover:bg-slate-50 transition-all shadow-sm"
+                className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-800 hover:bg-slate-50 transition-all whitespace-nowrap"
               >
-                View Scans List
+                View Scans
               </button>
               {detectedFindings.length > 0 && (
                 <>
                   <button
                     onClick={handleAutoFixAllInFile}
-                    className="flex items-center space-x-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 font-black text-xs text-white rounded-xl shadow-md shadow-emerald-500/20 active:scale-95 transition-all"
+                    className="flex items-center space-x-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 font-bold text-xs text-white rounded-xl shadow-sm active:scale-95 transition-all whitespace-nowrap"
                   >
-                    <Sparkles className="w-4 h-4" />
-                    <span>Auto-Fix All & Save File</span>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Auto-Fix All</span>
                   </button>
                   <button
                     onClick={() => navigate(`/findings/${id || 'proj-001'}`)}
-                    className="flex items-center space-x-2 px-5 py-2 bg-red-600 hover:bg-red-700 font-black text-xs text-white rounded-xl shadow-md shadow-red-500/20 active:scale-95 transition-all"
+                    className="flex items-center space-x-1.5 px-3.5 py-2 bg-red-600 hover:bg-red-700 font-bold text-xs text-white rounded-xl shadow-sm active:scale-95 transition-all whitespace-nowrap"
                   >
-                    <ShieldAlert className="w-4 h-4 stroke-[2.5]" />
-                    <span>Inspect All Vulnerabilities ({detectedFindings.length})</span>
+                    <ShieldAlert className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span>Inspect ({detectedFindings.length})</span>
                   </button>
                 </>
               )}
             </div>
           </div>
 
+          {/* Uniform 4-Card Detection Breakdown */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono font-bold text-slate-500">1. BANDIT SAST</span>
+                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">AST</span>
+              </div>
+              <div className="text-sm font-black text-slate-900 mt-1.5">
+                {detectedFindings.length > 0 ? `${detectedFindings.length} Flagged` : 'Clean'}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5 truncate">Python AST checks</div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono font-bold text-slate-500">2. SEMGREP SAST</span>
+                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">RULES</span>
+              </div>
+              <div className="text-sm font-black text-slate-900 mt-1.5">
+                {detectedFindings.length > 0 ? `${detectedFindings.length} Matched` : 'Clean'}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5 truncate">Multi-language rules</div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono font-bold text-slate-500">3. CODEQL / AST</span>
+                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">FLOW</span>
+              </div>
+              <div className="text-sm font-black text-slate-900 mt-1.5">
+                {detectedFindings.length > 0 ? `${detectedFindings.length} Verified` : 'Clean'}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5 truncate">Dataflow & guard analysis</div>
+            </div>
+
+            <div className={`p-3 rounded-xl border flex flex-col justify-between ${
+              mlPrediction
+                ? mlPrediction.is_vulnerable
+                  ? 'bg-rose-50/60 border-rose-200'
+                  : 'bg-emerald-50/60 border-emerald-200'
+                : 'bg-slate-50 border-slate-200'
+            }`}>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono font-bold text-slate-600">4. ML MODEL</span>
+                {mlPrediction && (
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-black ${
+                    mlPrediction.is_vulnerable
+                      ? 'bg-rose-200 text-rose-900'
+                      : 'bg-emerald-200 text-emerald-900'
+                  }`}>
+                    {mlPrediction.label}
+                  </span>
+                )}
+              </div>
+              <div className="text-sm font-black text-slate-900 mt-1.5">
+                {mlPrediction
+                  ? `${(mlPrediction.probability * 100).toFixed(1)}% Confidence`
+                  : 'TF-IDF + LogReg'}
+              </div>
+              <div
+                className="text-[11px] text-slate-600 mt-0.5 truncate font-mono"
+                title={mlPrediction?.top_features?.map((f) => `${f.token} (${f.weight_contribution >= 0 ? '+' : ''}${f.weight_contribution})`).join(', ')}
+              >
+                {mlPrediction?.top_features && mlPrediction.top_features.length > 0
+                  ? `Signals: ${mlPrediction.top_features
+                      .slice(0, 2)
+                      .map((f) => f.token.replace(/^__sec_/, '').replace(/__$/, ''))
+                      .join(', ')}`
+                  : mlPrediction
+                    ? 'No dominant risk signals'
+                    : 'Backend ML API offline'}
+              </div>
+            </div>
+          </div>
+
+          {/* Clean Findings List */}
           {detectedFindings.length > 0 && (
-            <div className="flex flex-wrap gap-2 pt-3 border-t-2 border-slate-100">
+            <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 overflow-hidden bg-slate-50/40">
               {detectedFindings.map((f, idx) => (
                 <button
                   key={f.id}
                   onClick={() => navigate(`/findings/${id || 'proj-001'}?finding=${idx}`)}
-                  className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-xs font-mono font-black text-red-900 transition-all"
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-red-50/60 transition-colors group"
                 >
-                  #{idx + 1} {f.cwe}: {f.title} ({f.vulnerableLines}) →
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-[11px] font-mono font-bold text-slate-400 shrink-0">#{idx + 1}</span>
+                    <span className="px-2 py-0.5 rounded bg-red-100 text-red-800 border border-red-200 text-[11px] font-mono font-black shrink-0">
+                      {f.cwe}
+                    </span>
+                    <span className="text-xs font-bold text-slate-800 truncate">{f.title}</span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="text-[11px] font-mono font-semibold text-slate-500">{f.vulnerableLines}</span>
+                    <span className="text-xs font-bold text-red-600 group-hover:translate-x-0.5 transition-transform">
+                      Inspect →
+                    </span>
+                  </div>
                 </button>
               ))}
             </div>

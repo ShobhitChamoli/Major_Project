@@ -3,6 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { Play, CheckCircle2, Clock, X, ShieldAlert, Cpu, Sparkles, Trash2, AlertTriangle } from 'lucide-react';
 import { api } from '../../lib/api';
 
+interface AnalyzerSummary {
+  analyzer_name: string;
+  findings_count: number;
+  status: string;
+}
+
 interface ScanItem {
   id: string;
   project: string;
@@ -12,6 +18,7 @@ interface ScanItem {
   duration: string;
   findings: number;
   date: string;
+  analyzerRuns?: AnalyzerSummary[];
 }
 
 const INITIAL_SCANS: ScanItem[] = [
@@ -100,7 +107,14 @@ export const ScansPage: React.FC = () => {
               progress: s.progress_percentage || 100,
               duration: `${s.duration_seconds || 8.4}s`,
               findings: totalAnalyzerFindings || 3,
-              date: s.created_at ? s.created_at.substring(0, 16).replace('T', ' ') : '2026-09-02 18:30'
+              date: s.created_at ? s.created_at.substring(0, 16).replace('T', ' ') : '2026-09-02 18:30',
+              analyzerRuns: Array.isArray(s.analyzer_runs)
+                ? s.analyzer_runs.map((r: any) => ({
+                    analyzer_name: r.analyzer_name,
+                    findings_count: r.findings_count ?? 0,
+                    status: r.status || 'COMPLETED',
+                  }))
+                : undefined,
             };
           });
           setScans(prev => {
@@ -279,7 +293,25 @@ export const ScansPage: React.FC = () => {
                     </span>
                   )}
                 </td>
-                <td className="p-4 font-mono text-xs text-black font-bold">{scan.stage}</td>
+                <td className="p-4 font-mono text-xs text-black font-bold">
+                  <div>{scan.stage}</div>
+                  {scan.analyzerRuns && scan.analyzerRuns.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {scan.analyzerRuns.map((run) => (
+                        <span
+                          key={run.analyzer_name}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                            run.analyzer_name.toLowerCase().includes('ml')
+                              ? 'bg-purple-50 text-purple-800 border-purple-200'
+                              : 'bg-slate-100 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {run.analyzer_name}: {run.findings_count}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </td>
                 <td className="p-4 w-40">
                   <div className="flex items-center space-x-2">
                     <div className="flex-1 bg-slate-200 h-2.5 rounded-full overflow-hidden">

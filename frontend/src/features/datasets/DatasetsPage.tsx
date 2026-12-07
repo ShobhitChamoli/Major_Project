@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, CheckCircle2, AlertTriangle, Database, X, Trash2, Search, Filter, ShieldCheck } from 'lucide-react';
+import { Plus, CheckCircle2, AlertTriangle, Database, X, Trash2, Search, Filter, ShieldCheck, Code2 } from 'lucide-react';
 import { api } from '../../lib/api';
 
 interface DatasetSample {
@@ -10,14 +10,60 @@ interface DatasetSample {
   status: 'Vulnerable' | 'Clean';
   cwe: string;
   pattern: string;
+  code_content?: string;
 }
 
 const INITIAL_SAMPLES: DatasetSample[] = [
-  { id: 'SMP-101', origin: 'AI Generated (GPT-4)', lang: 'Python', file: 'fastapi_auth.py', status: 'Vulnerable', cwe: 'CWE-798', pattern: 'Retained Placeholder Credentials' },
-  { id: 'SMP-102', origin: 'AI Generated (Claude-3)', lang: 'JavaScript', file: 'express_query.js', status: 'Vulnerable', cwe: 'CWE-89', pattern: 'Unsafe Query String Concatenation' },
-  { id: 'SMP-103', origin: 'Human Written Benchmark', lang: 'TypeScript', file: 'crypto_verify.ts', status: 'Clean', cwe: 'Clean', pattern: 'None' },
-  { id: 'SMP-104', origin: 'AI Generated (Gemini-1.5)', lang: 'Python', file: 'remote_client.py', status: 'Vulnerable', cwe: 'CWE-295', pattern: 'Disabled TLS/SSL Verification' },
-  { id: 'SMP-105', origin: 'AI Generated (Llama-3)', lang: 'Python', file: 'file_processor.py', status: 'Vulnerable', cwe: 'CWE-502', pattern: 'Insecure Deserialization via Pickle' },
+  {
+    id: 'SMP-101',
+    origin: 'AI Generated (GPT-4)',
+    lang: 'Python',
+    file: 'fastapi_auth.py',
+    status: 'Vulnerable',
+    cwe: 'CWE-798',
+    pattern: 'Retained Placeholder Credentials',
+    code_content: 'DB_PASS = "SuperSecretPassword123!"\nconn = psycopg2.connect(host="127.0.0.1", user="admin", password=DB_PASS)\n',
+  },
+  {
+    id: 'SMP-102',
+    origin: 'AI Generated (Claude-3)',
+    lang: 'JavaScript',
+    file: 'express_query.js',
+    status: 'Vulnerable',
+    cwe: 'CWE-89',
+    pattern: 'Unsafe Query String Concatenation',
+    code_content: 'const query = "SELECT * FROM users WHERE username = \'" + req.query.user + "\'";\ndb.query(query);\n',
+  },
+  {
+    id: 'SMP-103',
+    origin: 'Human Written Benchmark',
+    lang: 'TypeScript',
+    file: 'crypto_verify.ts',
+    status: 'Clean',
+    cwe: 'Clean',
+    pattern: 'None',
+    code_content: 'import crypto from "crypto";\nexport function hashToken(t: string) {\n  return crypto.createHash("sha256").update(t).digest("hex");\n}\n',
+  },
+  {
+    id: 'SMP-104',
+    origin: 'AI Generated (Gemini-1.5)',
+    lang: 'Python',
+    file: 'remote_client.py',
+    status: 'Vulnerable',
+    cwe: 'CWE-295',
+    pattern: 'Disabled TLS/SSL Verification',
+    code_content: 'import requests\nresp = requests.get("https://api.internal/data", verify=False)\n',
+  },
+  {
+    id: 'SMP-105',
+    origin: 'AI Generated (Llama-3)',
+    lang: 'Python',
+    file: 'file_processor.py',
+    status: 'Vulnerable',
+    cwe: 'CWE-502',
+    pattern: 'Insecure Deserialization via Pickle',
+    code_content: 'import pickle\ndef load_session(raw: bytes):\n    return pickle.loads(raw)\n',
+  },
 ];
 
 export const DatasetsPage: React.FC = () => {
@@ -27,6 +73,7 @@ export const DatasetsPage: React.FC = () => {
   });
   const [activeDatasetId, setActiveDatasetId] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [viewingSample, setViewingSample] = useState<DatasetSample | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // Search & filter state
@@ -41,6 +88,7 @@ export const DatasetsPage: React.FC = () => {
   const [status, setStatus] = useState<'Vulnerable' | 'Clean'>('Vulnerable');
   const [cwe, setCwe] = useState('CWE-798');
   const [pattern, setPattern] = useState('Retained Placeholder Credentials');
+  const [codeContent, setCodeContent] = useState('');
 
   useEffect(() => {
     // Fetch datasets and their samples from backend
@@ -57,7 +105,8 @@ export const DatasetsPage: React.FC = () => {
               file: s.file || 'main.py',
               status: s.status === 'Clean' ? 'Clean' : 'Vulnerable',
               cwe: s.cwe || 'CWE-798',
-              pattern: s.pattern || 'Retained Placeholder Credentials'
+              pattern: s.pattern || 'Retained Placeholder Credentials',
+              code_content: s.code_content || '',
             }));
             const saved = localStorage.getItem('dataset_samples_cache');
             let localOnly: DatasetSample[] = [];
@@ -78,7 +127,7 @@ export const DatasetsPage: React.FC = () => {
 
   const handleAddSample = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file.trim()) return;
+    if (!file.trim() || !codeContent.trim()) return;
 
     const newSample: DatasetSample = {
       id: `SMP-${100 + samples.length + 1}`,
@@ -87,7 +136,8 @@ export const DatasetsPage: React.FC = () => {
       file: file.trim(),
       status,
       cwe: status === 'Clean' ? 'Clean' : cwe,
-      pattern: status === 'Clean' ? 'None' : pattern
+      pattern: status === 'Clean' ? 'None' : pattern,
+      code_content: codeContent,
     };
 
     if (activeDatasetId) {
@@ -99,7 +149,7 @@ export const DatasetsPage: React.FC = () => {
           is_vulnerable: status === 'Vulnerable',
           cwe_id: status === 'Clean' ? null : cwe,
           ai_pattern: status === 'Clean' ? null : pattern,
-          code_content: `# Benchmark sample ${file.trim()}\n# Ground truth: ${status}\n`
+          code_content: codeContent,
         });
       } catch {}
     }
@@ -110,7 +160,8 @@ export const DatasetsPage: React.FC = () => {
 
     setIsModalOpen(false);
     setFile('');
-    setToast(`Ground truth sample "${newSample.id}" added to benchmark!`);
+    setCodeContent('');
+    setToast(`Sample "${newSample.id}" added & ML model retrained!`);
     setTimeout(() => setToast(null), 3000);
   };
 
@@ -284,13 +335,23 @@ export const DatasetsPage: React.FC = () => {
                 <td className="p-4 font-mono text-xs text-black font-black">{sample.cwe}</td>
                 <td className="p-4 font-mono text-xs text-blue-700 font-black">{sample.pattern}</td>
                 <td className="p-4 text-right">
-                  <button
-                    onClick={() => handleDelete(sample.id)}
-                    className="p-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 transition-colors"
-                    title="Remove sample"
-                  >
-                    <Trash2 className="w-4 h-4 stroke-[2.5]" />
-                  </button>
+                  <div className="inline-flex items-center space-x-1.5">
+                    <button
+                      onClick={() => setViewingSample(sample)}
+                      className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold transition-colors"
+                      title="View source code"
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      <span>Code</span>
+                    </button>
+                    <button
+                      onClick={() => handleDelete(sample.id)}
+                      className="p-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 transition-colors"
+                      title="Remove sample"
+                    >
+                      <Trash2 className="w-4 h-4 stroke-[2.5]" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -427,6 +488,21 @@ export const DatasetsPage: React.FC = () => {
                 </div>
               )}
 
+              <div>
+                <label className="text-xs font-black text-black">Source Code Snippet *</label>
+                <textarea
+                  value={codeContent}
+                  onChange={(e) => setCodeContent(e.target.value)}
+                  rows={5}
+                  required
+                  placeholder={`def get_user(cursor, username):\n    query = f"SELECT * FROM users WHERE name = '{username}'"\n    return cursor.execute(query).fetchall()`}
+                  className="w-full bg-slate-950 text-emerald-300 border-2 border-slate-300 rounded-xl px-3 py-2.5 text-xs font-mono focus:outline-none focus:border-blue-600 mt-1"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Real code is used directly to train the TF-IDF + Logistic Regression ML classifier.
+                </p>
+              </div>
+
               <div className="flex items-center justify-end space-x-3 pt-3 border-t-2 border-slate-100">
                 <button
                   type="button"
@@ -443,6 +519,33 @@ export const DatasetsPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* View Code Modal */}
+      {viewingSample && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
+          <div className="w-full max-w-2xl rounded-2xl bg-white border-2 border-slate-200 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b-2 border-slate-100 pb-3">
+              <div>
+                <h2 className="text-base font-black text-black font-mono">{viewingSample.file}</h2>
+                <p className="text-xs text-slate-600 font-semibold mt-0.5">
+                  {viewingSample.origin} • {viewingSample.lang} • {viewingSample.status} ({viewingSample.cwe})
+                </p>
+              </div>
+              <button
+                onClick={() => setViewingSample(null)}
+                className="p-1.5 rounded-lg text-black hover:bg-slate-100"
+              >
+                <X className="w-5 h-5 stroke-[2.5]" />
+              </button>
+            </div>
+            <pre className="p-4 rounded-xl bg-slate-950 text-slate-100 text-xs font-mono overflow-x-auto max-h-96 whitespace-pre-wrap">
+              {viewingSample.code_content?.trim() ||
+                INITIAL_SAMPLES.find((s) => s.file === viewingSample.file)?.code_content ||
+                '// No code_content stored for this sample. Restart backend & refresh page to load full code.'}
+            </pre>
           </div>
         </div>
       )}

@@ -106,6 +106,13 @@ class ScanOrchestratorService:
 
         self.db.commit()
 
+        # Stage 3.5: ML Model Classification (TF-IDF + Logistic Regression)
+        scan.current_stage = "ML_CLASSIFICATION"
+        scan.progress_percentage = 80
+        self.db.commit()
+
+        self._run_ml_classification(scan, workspace_dir)
+
         # Stage 4: LLM Security Reasoning Layer
         scan.current_stage = "LLM_REASONING"
         scan.progress_percentage = 90
@@ -127,3 +134,76 @@ class ScanOrchestratorService:
         self.db.refresh(scan)
 
         return scan
+
+    def _run_ml_classification(self, scan: Scan, workspace_dir: str) -> None:
+        """Runs the trained TF-IDF + Logistic Regression classifier across all workspace code files."""
+        ml_start = time.perf_counter()
+        vuln_count = 0
+        try:
+            from app.api.v1.endpoints.ml import _get_or_train_model
+            model = _get_or_train_model(self.db)
+            code_exts = {".py", ".js", ".jsx", ".ts", ".tsx"}
+
+            for root, dirs, files in os.walk(workspace_dir):
+                dirs[:] = [d for d in dirs if d not in {"node_modules", ".git", "venv", "__pycache__"}]
+                for fname in files:
+                    if os.path.splitext(fname)[1].lower() not in code_exts:
+                        continue
+                    abs_path = os.path.join(root, fname)
+                    rel_path = os.path.relpath(abs_path, workspace_dir)
+                    try:
+                        with open(abs_path, "r", encoding="utf-8", errors="ignore") as f:
+                            code = f.read()
+                    except Exception:
+                        continue
+                    if not code.strip():
+                        continue
+
+                    pred = model.predict(code)
+                    if pred.get("is_vulnerable"):
+                        vuln_count += 1
+                        prob = float(pred.get("probability", 0.0))
+                        prob_pct = round(prob * 100, 1)
+                        top_tokens = ", ".join(
+                            f"{t['token']} ({t['weight_contribution']:+})"
+                            for t in pred.get("top_features", [])[:4]
+                        )
+                        norm_db = NormalizedFinding(
+                            scan_id=scan.id,
+                            analyzer_name="ML Classifier",
+                            rule_id="ML-TFIDF-LOGREG",
+                            title=f"ML Model Detection: {pred['label']} ({prob_pct}% confidence)",
+                            description=(
+                                f"TF-IDF + L2 Logistic Regression classified '{rel_path}' as {pred['label']} "
+                                f"with {prob_pct}% probability. Key signals: {top_tokens or 'N/A'}."
+                            ),
+                            severity="HIGH" if prob >= 0.75 else "MEDIUM",
+                            confidence="HIGH" if prob >= 0.75 else "MEDIUM",
+                            file_path=rel_path,
+                            start_line=1,
+                            end_line=max(1, len(code.splitlines())),
+                            cwe_id=None,
+                            cwe_name="ML Pattern Classification",
+                            status="UNTRIAGED",
+                        )
+                        self.db.add(norm_db)
+
+            ml_elapsed = round(max(0.01, time.perf_counter() - ml_start), 2)
+            self.db.add(AnalyzerRun(
+                scan_id=scan.id,
+                analyzer_name="ML Classifier",
+                analyzer_version="TF-IDF+LogReg",
+                status="COMPLETED",
+                findings_count=vuln_count,
+                execution_time_seconds=ml_elapsed,
+            ))
+        except Exception:
+            self.db.add(AnalyzerRun(
+                scan_id=scan.id,
+                analyzer_name="ML Classifier",
+                analyzer_version="TF-IDF+LogReg",
+                status="FAILED",
+                findings_count=0,
+                execution_time_seconds=round(max(0.01, time.perf_counter() - ml_start), 2),
+            ))
+        self.db.commit()

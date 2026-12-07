@@ -14,10 +14,10 @@ interface MetricRow {
 }
 
 const DEFAULT_METRICS: MetricRow[] = [
-  { tool: 'Bandit', Precision: 0.7368, Recall: 0.6364, F1: 0.6829, FPR: 0.2000, FNR: 0.3636, time: '12.4s' },
-  { tool: 'Semgrep', Precision: 0.8182, Recall: 0.8182, F1: 0.8182, FPR: 0.1600, FNR: 0.1818, time: '16.8s' },
-  { tool: 'CodeQL', Precision: 0.8421, Recall: 0.7273, F1: 0.7805, FPR: 0.1200, FNR: 0.2727, time: '45.2s' },
-  { tool: 'Hybrid System', Precision: 0.9545, Recall: 0.9545, F1: 0.9545, FPR: 0.0400, FNR: 0.0455, time: '28.5s' },
+  { tool: 'Bandit', Precision: 0, Recall: 0, F1: 0, FPR: 0, FNR: 0, time: '0s' },
+  { tool: 'Semgrep', Precision: 0, Recall: 0, F1: 0, FPR: 0, FNR: 0, time: '0s' },
+  { tool: 'CodeQL', Precision: 0, Recall: 0, F1: 0, FPR: 0, FNR: 0, time: '0s' },
+  { tool: 'Hybrid System', Precision: 0, Recall: 0, F1: 0, FPR: 0, FNR: 0, time: '0s' },
 ];
 
 export const EvaluationPage: React.FC = () => {
@@ -27,12 +27,18 @@ export const EvaluationPage: React.FC = () => {
   const [lastExperimentId, setLastExperimentId] = useState<string | null>(null);
 
   useEffect(() => {
-    // Attempt fetching existing experiments from backend
+    // Attempt fetching existing experiments from backend; if none or legacy hardcoded 0.9545 run, run a fresh evaluation
     api.get('/experiments').then(res => {
       if (res.data && Array.isArray(res.data) && res.data.length > 0) {
         const latest = res.data[0];
-        setLastExperimentId(latest.id);
-        if (latest.runs && latest.runs.length > 0) {
+        const hybridRun = latest.runs?.find((r: any) => r.system_type === 'hybrid_system');
+        const isLegacyHardcoded = hybridRun
+          && Number(hybridRun.precision) === 0.9545
+          && Number(hybridRun.recall) === 0.9545
+          && Number(hybridRun.f1_score) === 0.9545;
+
+        if (!isLegacyHardcoded && latest.runs && latest.runs.length > 0) {
+          setLastExperimentId(latest.id);
           const mapped: MetricRow[] = latest.runs.map((r: any) => {
             let toolName = 'Tool';
             if (r.system_type === 'bandit_baseline') toolName = 'Bandit';
@@ -51,8 +57,10 @@ export const EvaluationPage: React.FC = () => {
             };
           });
           setMetricsData(mapped);
+          return;
         }
       }
+      handleRunExperiment();
     }).catch(() => {});
   }, []);
 
@@ -85,16 +93,7 @@ export const EvaluationPage: React.FC = () => {
         throw new Error('Fallback required');
       }
     } catch {
-      // Local fallback simulation
-      setTimeout(() => {
-        setMetricsData([
-          { tool: 'Bandit', Precision: 0.7500, Recall: 0.6500, F1: 0.6966, FPR: 0.1900, FNR: 0.3500, time: '13.8s' },
-          { tool: 'Semgrep', Precision: 0.8333, Recall: 0.8333, F1: 0.8333, FPR: 0.1400, FNR: 0.1667, time: '17.9s' },
-          { tool: 'CodeQL', Precision: 0.8500, Recall: 0.7500, F1: 0.7969, FPR: 0.1100, FNR: 0.2500, time: '49.8s' },
-          { tool: 'Hybrid System', Precision: 0.9600, Recall: 0.9600, F1: 0.9600, FPR: 0.0350, FNR: 0.0400, time: '26.7s' },
-        ]);
-        setToast('Benchmark experiment completed across 100+ dataset samples!');
-      }, 1000);
+      setToast('Backend unreachable — start the FastAPI server to run dataset benchmark evaluation.');
     } finally {
       setRunning(false);
       setTimeout(() => setToast(null), 4000);

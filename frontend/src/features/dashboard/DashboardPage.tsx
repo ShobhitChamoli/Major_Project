@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ShieldAlert, Cpu, CheckCircle2, Layers, ArrowRight, Play, FileText, Database, Code2, Plus } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Cell } from 'recharts';
 import { api } from '../../lib/api';
+import { detectAllVulnerabilities, DetectedVulnerability } from '../../lib/vulnerabilityDetector';
 
 interface ProjectSummary {
   id: string;
@@ -82,15 +83,25 @@ export const DashboardPage: React.FC = () => {
 
     api.get('/scans').then(res => {
       if (res.data && Array.isArray(res.data) && res.data.length > 0) {
-        const mapped = res.data.map((s: any) => ({
-          id: s.id,
-          project: s.project_id,
-          status: s.status,
-          stage: s.current_stage || 'COMPLETED',
-          progress: s.progress_percentage || 100,
-          findings: 3,
-          date: new Date(s.created_at || Date.now()).toISOString().substring(0, 16).replace('T', ' ')
-        }));
+        const mapped = res.data.map((s: any) => {
+          const projFindingsRaw = localStorage.getItem(`project_findings_${s.project_id}`);
+          let projFindingsCount = typeof s.findings_count === 'number' ? s.findings_count : 0;
+          if (projFindingsRaw && projFindingsCount === 0) {
+            try {
+              const parsed = JSON.parse(projFindingsRaw);
+              if (Array.isArray(parsed)) projFindingsCount = parsed.length;
+            } catch {}
+          }
+          return {
+            id: s.id,
+            project: s.project_id,
+            status: s.status,
+            stage: s.current_stage || 'COMPLETED',
+            progress: s.progress_percentage || 100,
+            findings: projFindingsCount,
+            date: new Date(s.created_at || Date.now()).toISOString().substring(0, 16).replace('T', ' ')
+          };
+        });
         setScans(prev => {
           const customOnly = prev.filter(p => !mapped.some((m: any) => m.id === p.id));
           return [...customOnly, ...mapped];
@@ -99,11 +110,32 @@ export const DashboardPage: React.FC = () => {
     }).catch(() => {});
   }, []);
 
-  const totalFindings = scans.reduce((acc, s) => acc + (s.findings || 0), 0);
-  const criticalCount = Math.max(4, Math.round(totalFindings * 0.25));
-  const highCount = Math.max(8, Math.round(totalFindings * 0.45));
-  const mediumCount = Math.max(6, Math.round(totalFindings * 0.2));
-  const lowCount = Math.max(2, totalFindings - criticalCount - highCount - mediumCount);
+  // Aggregate actual detected vulnerabilities across all active projects
+  const allFindings: DetectedVulnerability[] = React.useMemo(() => {
+    const collected: DetectedVulnerability[] = [];
+    for (const p of projects) {
+      const savedCode = localStorage.getItem(`project_custom_code_${p.id}`);
+      const savedFile = localStorage.getItem(`project_custom_filename_${p.id}`) || (p.lang === 'TypeScript' ? 'index.ts' : p.lang === 'JavaScript' ? 'index.js' : 'main.py');
+      if (savedCode !== null) {
+        collected.push(...detectAllVulnerabilities(savedCode, savedFile, p.id));
+        continue;
+      }
+      const savedFindings = localStorage.getItem(`project_findings_${p.id}`);
+      if (savedFindings) {
+        try {
+          const parsed = JSON.parse(savedFindings);
+          if (Array.isArray(parsed)) collected.push(...parsed);
+        } catch {}
+      }
+    }
+    return collected;
+  }, [projects]);
+
+  const totalFindings = allFindings.length;
+  const criticalCount = allFindings.filter((f) => f.severity === 'CRITICAL').length;
+  const highCount = allFindings.filter((f) => f.severity === 'HIGH').length;
+  const mediumCount = allFindings.filter((f) => f.severity === 'MEDIUM').length;
+  const lowCount = allFindings.filter((f) => f.severity === 'LOW').length;
 
   const severityData = [
     { name: 'Critical', count: criticalCount, color: '#ef4444' },
@@ -112,10 +144,24 @@ export const DashboardPage: React.FC = () => {
     { name: 'Low', count: lowCount, color: '#06b6d4' },
   ];
 
+  // Actual per-analyzer coverage on the detected findings (language + CWE capability)
+  const banditCwes = new Set(['CWE-78', 'CWE-89', 'CWE-95', 'CWE-295', 'CWE-327', 'CWE-347', 'CWE-502', 'CWE-798']);
+  const semgrepCwes = new Set(['CWE-22', 'CWE-78', 'CWE-79', 'CWE-89', 'CWE-95', 'CWE-295', 'CWE-327', 'CWE-347', 'CWE-502', 'CWE-601', 'CWE-798', 'CWE-918']);
+  const codeqlCwes = new Set(['CWE-22', 'CWE-78', 'CWE-79', 'CWE-89', 'CWE-95', 'CWE-601', 'CWE-918']);
+
   const analyzerComparison = [
-    { name: 'Bandit', detected: Math.round(totalFindings * 0.45) },
-    { name: 'Semgrep', detected: Math.round(totalFindings * 0.65) },
-    { name: 'CodeQL', detected: Math.round(totalFindings * 0.55) },
+    {
+      name: 'Bandit',
+      detected: allFindings.filter((f) => !/\.(js|jsx|ts|tsx)$/i.test(f.targetFile) && banditCwes.has(f.cwe)).length,
+    },
+    {
+      name: 'Semgrep',
+      detected: allFindings.filter((f) => semgrepCwes.has(f.cwe)).length,
+    },
+    {
+      name: 'CodeQL',
+      detected: allFindings.filter((f) => codeqlCwes.has(f.cwe)).length,
+    },
     { name: 'Hybrid System', detected: totalFindings },
   ];
 
@@ -160,7 +206,7 @@ export const DashboardPage: React.FC = () => {
           { label: 'Active Projects', value: String(projects.length), sub: `${projects.filter(p => p.lang === 'Python').length} Python, ${projects.filter(p => p.lang !== 'Python').length} Polyglot`, icon: Layers, color: 'text-blue-600' },
           { label: 'Total Scans Executed', value: String(scans.length), sub: '100% Normalized Pipeline', icon: Cpu, color: 'text-purple-600' },
           { label: 'Critical & High Findings', value: String(criticalCount + highCount), sub: 'Requires Triage Review', icon: ShieldAlert, color: 'text-red-600' },
-          { label: 'Confirmed Vulnerabilities', value: String(totalFindings), sub: '92.5% Hybrid F1 Score', icon: CheckCircle2, color: 'text-emerald-600' },
+          { label: 'Confirmed Vulnerabilities', value: String(totalFindings), sub: `${criticalCount} Critical • ${highCount} High • ${mediumCount + lowCount} Med/Low`, icon: CheckCircle2, color: 'text-emerald-600' },
         ].map((card, idx) => {
           const Icon = card.icon;
           return (

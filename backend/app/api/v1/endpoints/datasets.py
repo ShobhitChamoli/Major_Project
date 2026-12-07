@@ -89,6 +89,7 @@ def list_samples(
             "origin": s.source_origin,
             "lang": s.language,
             "file": s.file_name,
+            "code_content": s.code_content,
             "status": "Vulnerable" if (gt and gt.is_vulnerable) else "Clean",
             "cwe": gt.cwe_id if gt else "Clean",
             "pattern": gt.ai_pattern if gt else "None",
@@ -121,9 +122,22 @@ def add_sample(
         severity=sample_in.severity,
         ai_pattern=sample_in.ai_pattern
     )
+
+    # Retrain ML classifier immediately so new real code samples take effect
+    try:
+        import os
+        from app.ml.vulnerability_classifier import DEFAULT_MODEL_PATH
+        from app.api.v1.endpoints.ml import _get_or_train_model
+        if os.path.exists(DEFAULT_MODEL_PATH):
+            os.remove(DEFAULT_MODEL_PATH)
+        _get_or_train_model(db)
+    except Exception:
+        pass
+
     return {
         "id": sample.id,
         "file_name": sample.file_name,
         "language": sample.language,
-        "source_origin": sample.source_origin
+        "source_origin": sample.source_origin,
+        "code_content": sample.code_content
     }
